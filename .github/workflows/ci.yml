@@ -17,9 +17,17 @@ jobs:
     name: API contract (pinned copy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout only creates SHA-1 repos; this repo is SHA-256, so check out with plain git
+      - name: Checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git config http.extraHeader "Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch -q --no-tags origin "${{ github.sha }}" "+refs/heads/main:refs/remotes/origin/main"
+          git checkout -q --detach "${{ github.sha }}"
 
-      # The repo uses SHA-256 object format: fail fast if checkout doesn't handle it
       - name: Verify checkout
         run: |
           git rev-parse --show-object-format
@@ -32,9 +40,17 @@ jobs:
     name: Android build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout only creates SHA-1 repos; this repo is SHA-256, so check out with plain git
+      - name: Checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git config http.extraHeader "Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch -q --no-tags origin "${{ github.sha }}" "+refs/heads/main:refs/remotes/origin/main"
+          git checkout -q --detach "${{ github.sha }}"
 
-      # JDK 21 matches gradle/gradle-daemon-jvm.properties
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
