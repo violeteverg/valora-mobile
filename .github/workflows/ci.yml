@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: API contract (pinned copy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # The repo uses SHA-256 object format: fail fast if checkout doesn't handle it
+      - name: Verify checkout
+        run: |
+          git rev-parse --show-object-format
+          git log --oneline -3
+
+      - name: Lint openapi.yaml
+        run: npx --yes @redocly/cli@2 lint api/openapi.yaml
+
+  android:
+    name: Android build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # JDK 21 matches gradle/gradle-daemon-jvm.properties
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      # iOS targets are disabled on Linux runners; the warning is expected
+      - name: Build debug APK and run shared tests
+        run: ./gradlew :androidApp:assembleDebug :shared:allTests
