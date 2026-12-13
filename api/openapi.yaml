@@ -1,0 +1,975 @@
+openapi: 3.1.0
+info:
+  title: Keuangan API
+  version: 1.0.0-draft
+  summary: Kontrak API aplikasi keuangan pribadi berbasis AI.
+  description: |
+    Kontrak antara backend (Spring Boot) dan aplikasi HP (Kotlin Multiplatform).
+    Cakupan draf ini: E1 Auth & akun pengguna, E2 Akun/dompet, E3 Kategori, E4 Transaksi.
+    Konvensi lengkap ada di `docs/api.md`.
+
+    - Uang: integer int64 dalam rupiah. Tidak pernah desimal.
+    - Error: Problem Details (RFC 9457) dengan field tambahan `code`.
+    - Data milik pengguna lain selalu dijawab 404.
+    - POST yang membuat data wajib membawa header `Idempotency-Key`.
+
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Lokal (dev)
+  - url: https://api.example.com/api/v1
+    description: Produksi (ganti dengan domain VPS)
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+    description: E1 — daftar, masuk, perpanjang sesi, keluar
+  - name: Me
+    description: E1 — profil, persetujuan training, ekspor, hapus akun
+  - name: Accounts
+    description: E2 — akun / dompet
+  - name: Categories
+    description: E3 — kategori
+  - name: Transactions
+    description: E4 — transaksi
+
+paths:
+  # ---------------------------------------------------------------- E1 Auth
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Daftar akun baru (AUTH-01)
+      description: Kategori bawaan disalin untuk pengguna baru. Langsung mengembalikan token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Terdaftar
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Masuk (AUTH-02)
+      description: |
+        Pesan error sama untuk email tidak terdaftar dan password salah (`INVALID_CREDENTIALS`).
+        Rate limit 5 percobaan per menit per IP dan per email.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Berhasil masuk
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshToken
+      summary: Perpanjang sesi (AUTH-03)
+      description: |
+        Refresh token dirotasi: token lama langsung tidak berlaku.
+        Token lama yang dipakai ulang mencabut SEMUA sesi pengguna (`REFRESH_TOKEN_REUSED`).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200':
+          description: Token baru
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Keluar dari perangkat ini (AUTH-04)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '204': { description: Refresh token dicabut }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ---------------------------------------------------------------- E1 Me
+  /me:
+    get:
+      tags: [Me]
+      operationId: getMe
+      summary: Profil pengguna yang sedang login
+      responses:
+        '200':
+          description: Profil
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfile' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Me]
+      operationId: updateMe
+      summary: Ubah nama tampilan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateProfileRequest' }
+      responses:
+        '200':
+          description: Profil terbaru
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfile' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Me]
+      operationId: deleteMe
+      summary: Hapus akun beserta semua datanya (AUTH-07)
+      description: Butuh password. Semua data dengan `user_id` ini terhapus (cascade).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeleteAccountRequest' }
+      responses:
+        '204': { description: Akun dan semua data terhapus }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /me/consent:
+    put:
+      tags: [Me]
+      operationId: setTrainingConsent
+      summary: Atur persetujuan data dipakai untuk training (AUTH-08)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConsentRequest' }
+      responses:
+        '200':
+          description: Profil terbaru
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfile' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /me/export:
+    get:
+      tags: [Me]
+      operationId: exportMyData
+      summary: Ekspor semua data milik pengguna (AUTH-06)
+      parameters:
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [json, csv]
+            default: json
+      responses:
+        '200':
+          description: File ekspor (CSV dikemas dalam zip)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DataExport' }
+            application/zip:
+              schema:
+                type: string
+                contentMediaType: application/zip
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  # ---------------------------------------------------------------- E2 Accounts
+  /accounts:
+    get:
+      tags: [Accounts]
+      operationId: listAccounts
+      summary: Daftar akun + saldo (ACC-02)
+      description: Saldo dihitung dari saldo awal + transaksi, tidak disimpan.
+      parameters:
+        - name: includeArchived
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Semua akun milik pengguna
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Accounts]
+      operationId: createAccount
+      summary: Tambah akun (ACC-01)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAccountRequest' }
+      responses:
+        '201':
+          description: Akun dibuat
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/BusinessRuleViolated' }
+
+  /accounts/{accountId}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Accounts]
+      operationId: getAccount
+      summary: Detail akun (ACC-05)
+      responses:
+        '200':
+          description: Akun
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Accounts]
+      operationId: updateAccount
+      summary: Ubah akun (ACC-03)
+      description: Field yang tidak dikirim tidak berubah.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateAccountRequest' }
+      responses:
+        '200':
+          description: Akun terbaru
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/BusinessRuleViolated' }
+
+  /accounts/{accountId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Accounts]
+      operationId: archiveAccount
+      summary: Arsipkan akun (ACC-04)
+      description: Idempoten — mengarsipkan akun yang sudah diarsip tetap 204.
+      responses:
+        '204': { description: Diarsipkan }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- E3 Categories
+  /categories:
+    get:
+      tags: [Categories]
+      operationId: listCategories
+      summary: Daftar kategori (CAT-04)
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/CategoryKind' }
+        - name: includeArchived
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Kategori milik pengguna
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CategoryList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Categories]
+      operationId: createCategory
+      summary: Tambah kategori (CAT-02)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCategoryRequest' }
+      responses:
+        '201':
+          description: Kategori dibuat
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Category' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /categories/{categoryId}:
+    parameters:
+      - $ref: '#/components/parameters/CategoryId'
+    patch:
+      tags: [Categories]
+      operationId: updateCategory
+      summary: Ganti nama kategori (CAT-02)
+      description: Jenis (INCOME/EXPENSE) tidak bisa diubah setelah dibuat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateCategoryRequest' }
+      responses:
+        '200':
+          description: Kategori terbaru
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Category' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /categories/{categoryId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/CategoryId'
+    post:
+      tags: [Categories]
+      operationId: archiveCategory
+      summary: Arsipkan kategori (CAT-03)
+      responses:
+        '204': { description: Diarsipkan }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- E4 Transactions
+  /transactions:
+    get:
+      tags: [Transactions]
+      operationId: listTransactions
+      summary: Riwayat transaksi + filter (TRX-03)
+      description: Urut dari yang terbaru (`occurredOn` lalu `createdAt`, menurun).
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: Tanggal awal (inklusif)
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: false
+          description: Tanggal akhir (inklusif)
+          schema: { type: string, format: date }
+        - name: accountId
+          in: query
+          required: false
+          description: Termasuk transfer masuk ke akun ini
+          schema: { type: string, format: uuid }
+        - name: categoryId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: type
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/TransactionType' }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Satu halaman transaksi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionPage' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Transactions]
+      operationId: createTransaction
+      summary: Catat pemasukan, pengeluaran, atau transfer (TRX-01, TRX-02, TRX-07)
+      description: |
+        Hanya INCOME, EXPENSE, TRANSFER. Jenis lain dibuat lewat menu Utang/Piutang.
+        - EXPENSE dengan saldo kurang tetap disimpan, dengan `warnings`.
+        - TRANSFER dengan saldo asal kurang ditolak (`INSUFFICIENT_BALANCE`).
+        - Jika `aiSuggestion` dikirim dan `categoryId` berbeda dari tebakan, server mencatat `category_corrections`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTransactionRequest' }
+      responses:
+        '201':
+          description: Transaksi tersimpan
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/BusinessRuleViolated' }
+
+  /transactions/parse:
+    post:
+      tags: [Transactions]
+      operationId: parseTransactionText
+      summary: Ubah teks bebas menjadi draf transaksi (TRX-06, fase 4)
+      description: |
+        TIDAK menyimpan apa pun. Hasilnya hanya untuk mengisi form; pengguna lalu memanggil `createTransaction`.
+        Kena rate limit dan kuota AI. Jika AI tidak tersedia → 503 `AI_UNAVAILABLE`, aplikasi tetap menampilkan form kosong.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ParseTransactionTextRequest' }
+      responses:
+        '200':
+          description: Draf (belum tersimpan)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionDraftSuggestion' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /transactions/{transactionId}:
+    parameters:
+      - $ref: '#/components/parameters/TransactionId'
+    get:
+      tags: [Transactions]
+      operationId: getTransaction
+      summary: Detail transaksi
+      responses:
+        '200':
+          description: Transaksi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Transaction' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Transactions]
+      operationId: updateTransaction
+      summary: Ubah transaksi (TRX-04)
+      description: |
+        Field yang tidak dikirim tidak berubah; `note: null` menghapus catatan.
+        Jenis transaksi tidak bisa diubah. Transaksi DEBT_*/RECEIVABLE_* ditolak (`TRANSACTION_MANAGED_ELSEWHERE`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateTransactionRequest' }
+      responses:
+        '200':
+          description: Transaksi terbaru
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionResult' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/BusinessRuleViolated' }
+    delete:
+      tags: [Transactions]
+      operationId: deleteTransaction
+      summary: Hapus transaksi (TRX-05)
+      description: Transaksi DEBT_*/RECEIVABLE_* ditolak (`TRANSACTION_MANAGED_ELSEWHERE`).
+      responses:
+        '204': { description: Terhapus }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token dari `/auth/login` atau `/auth/refresh`, berlaku 15 menit.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        UUID buatan aplikasi, satu per aksi pengguna. Request ulang dengan key + body yang sama
+        mengembalikan respons pertama tanpa membuat data baru. Key sama dengan body berbeda → 409
+        `IDEMPOTENCY_KEY_REUSED`. Disimpan 24 jam.
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Nilai `nextCursor` dari halaman sebelumnya. Bersifat opaque.
+      schema: { type: string, maxLength: 200 }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, format: int32, minimum: 1, maximum: 100, default: 50 }
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CategoryId:
+      name: categoryId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TransactionId:
+      name: transactionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    ValidationFailed:
+      description: Format request salah (`VALIDATION_FAILED`); detail per field di `errors`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Token tidak ada/kedaluwarsa (`UNAUTHENTICATED`), login gagal (`INVALID_CREDENTIALS`), atau refresh token dipakai ulang (`REFRESH_TOKEN_REUSED`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Tidak ada, atau milik pengguna lain (`NOT_FOUND`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: Bentrok dengan data yang ada — lihat `code` (mis. `EMAIL_ALREADY_REGISTERED`, `ACCOUNT_NAME_TAKEN`, `IDEMPOTENCY_KEY_REUSED`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    BusinessRuleViolated:
+      description: Request valid tapi melanggar aturan bisnis — lihat `code` (mis. `INSUFFICIENT_BALANCE`, `CATEGORY_KIND_MISMATCH`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Rate limit atau kuota AI habis (`RATE_LIMITED`, `AI_QUOTA_EXCEEDED`).
+      headers:
+        Retry-After:
+          description: Detik sampai boleh mencoba lagi
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ServiceUnavailable:
+      description: Layanan AI sedang tidak tersedia (`AI_UNAVAILABLE`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    # ------------------------------------------------------------ umum
+    RupiahAmount:
+      description: Jumlah uang dalam rupiah, selalu positif.
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 999999999999
+    RupiahBalance:
+      description: Saldo dalam rupiah, boleh negatif (mis. kartu kredit).
+      type: integer
+      format: int64
+    Problem:
+      description: RFC 9457 Problem Details + `code` yang stabil untuk dibaca aplikasi.
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri-reference, examples: ['https://keuangan.app/problems/insufficient-balance'] }
+        title: { type: string, examples: ['Saldo tidak cukup'] }
+        status: { type: integer, examples: [422] }
+        detail: { type: string, examples: ['Saldo akun BCA Rp150.000, transfer Rp200.000'] }
+        instance: { type: string }
+        code: { $ref: '#/components/schemas/ErrorCode' }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/FieldError' }
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field: { type: string, examples: ['amount'] }
+        message: { type: string, examples: ['harus lebih dari 0'] }
+    ErrorCode:
+      type: string
+      enum:
+        - VALIDATION_FAILED
+        - UNAUTHENTICATED
+        - INVALID_CREDENTIALS
+        - REFRESH_TOKEN_REUSED
+        - NOT_FOUND
+        - EMAIL_ALREADY_REGISTERED
+        - ACCOUNT_NAME_TAKEN
+        - CATEGORY_NAME_TAKEN
+        - IDEMPOTENCY_KEY_REUSED
+        - CATEGORY_KIND_MISMATCH
+        - CATEGORY_REQUIRED
+        - ACCOUNT_ARCHIVED
+        - CATEGORY_ARCHIVED
+        - SAME_ACCOUNT_TRANSFER
+        - INSUFFICIENT_BALANCE
+        - CREDIT_LIMIT_REQUIRED
+        - TRANSACTION_MANAGED_ELSEWHERE
+        - RATE_LIMITED
+        - AI_QUOTA_EXCEEDED
+        - AI_UNAVAILABLE
+        - INTERNAL_ERROR
+
+    # ------------------------------------------------------------ E1
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 10, maxLength: 128, writeOnly: true }
+        displayName: { type: string, minLength: 1, maxLength: 60 }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 1, maxLength: 128, writeOnly: true }
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string, minLength: 1, maxLength: 512, writeOnly: true }
+    TokenResponse:
+      type: object
+      required: [accessToken, refreshToken, tokenType, expiresIn]
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        tokenType: { type: string, const: Bearer }
+        expiresIn: { type: integer, description: Umur access token dalam detik, examples: [900] }
+    UserProfile:
+      type: object
+      required: [id, email, displayName, trainingConsent, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        trainingConsent: { type: boolean, description: Default false }
+        createdAt: { type: string, format: date-time }
+    UpdateProfileRequest:
+      type: object
+      required: [displayName]
+      properties:
+        displayName: { type: string, minLength: 1, maxLength: 60 }
+    ConsentRequest:
+      type: object
+      required: [trainingConsent]
+      properties:
+        trainingConsent: { type: boolean }
+    DeleteAccountRequest:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string, minLength: 1, maxLength: 128, writeOnly: true }
+    DataExport:
+      type: object
+      required: [exportedAt, profile, accounts, categories, transactions]
+      properties:
+        exportedAt: { type: string, format: date-time }
+        profile: { $ref: '#/components/schemas/UserProfile' }
+        accounts:
+          type: array
+          items: { $ref: '#/components/schemas/Account' }
+        categories:
+          type: array
+          items: { $ref: '#/components/schemas/Category' }
+        transactions:
+          type: array
+          items: { $ref: '#/components/schemas/Transaction' }
+
+    # ------------------------------------------------------------ E2
+    AccountType:
+      type: string
+      enum: [BANK, EWALLET, CASH, CREDIT_CARD]
+    Account:
+      type: object
+      required: [id, name, type, openingBalance, balance, archived, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/AccountType' }
+        openingBalance: { $ref: '#/components/schemas/RupiahBalance' }
+        creditLimit:
+          description: Hanya CREDIT_CARD
+          oneOf:
+            - $ref: '#/components/schemas/RupiahAmount'
+            - type: 'null'
+        balance:
+          allOf:
+            - $ref: '#/components/schemas/RupiahBalance'
+          description: Dihitung server; read-only
+          readOnly: true
+        archived: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    AccountList:
+      type: object
+      required: [items, totalBalance]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Account' }
+        totalBalance:
+          allOf:
+            - $ref: '#/components/schemas/RupiahBalance'
+          description: Jumlah saldo akun yang tidak diarsip, tanpa CREDIT_CARD (utang kartu dilihat di menu Utang)
+    CreateAccountRequest:
+      type: object
+      required: [name, type, openingBalance]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 50 }
+        type: { $ref: '#/components/schemas/AccountType' }
+        openingBalance:
+          allOf:
+            - $ref: '#/components/schemas/RupiahBalance'
+          description: Boleh 0. Negatif hanya untuk CREDIT_CARD.
+        creditLimit:
+          allOf:
+            - $ref: '#/components/schemas/RupiahAmount'
+          description: Wajib untuk CREDIT_CARD (`CREDIT_LIMIT_REQUIRED`), dilarang untuk jenis lain.
+    UpdateAccountRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 50 }
+        openingBalance: { $ref: '#/components/schemas/RupiahBalance' }
+        creditLimit: { $ref: '#/components/schemas/RupiahAmount' }
+
+    # ------------------------------------------------------------ E3
+    CategoryKind:
+      type: string
+      enum: [INCOME, EXPENSE]
+    Category:
+      type: object
+      required: [id, name, kind, archived]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { $ref: '#/components/schemas/CategoryKind' }
+        archived: { type: boolean }
+    CategoryList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Category' }
+    CreateCategoryRequest:
+      type: object
+      required: [name, kind]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 40 }
+        kind: { $ref: '#/components/schemas/CategoryKind' }
+    UpdateCategoryRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 40 }
+
+    # ------------------------------------------------------------ E4
+    TransactionType:
+      type: string
+      enum: [INCOME, EXPENSE, TRANSFER, DEBT_PAYMENT, DEBT_DISBURSEMENT, RECEIVABLE_LENT, RECEIVABLE_REPAID]
+    CreatableTransactionType:
+      type: string
+      enum: [INCOME, EXPENSE, TRANSFER]
+    TransactionSource:
+      type: string
+      enum: [MANUAL, AI_TEXT, RECEIPT, NOTIFICATION, IMPORT]
+    TransactionWarning:
+      type: string
+      enum: [BALANCE_NEGATIVE, CREDIT_LIMIT_EXCEEDED, BUDGET_80, BUDGET_100]
+    Transaction:
+      type: object
+      required: [id, type, accountId, amount, occurredOn, source, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/TransactionType' }
+        accountId: { type: string, format: uuid, description: Akun sumber }
+        transferAccountId:
+          description: Hanya TRANSFER
+          oneOf:
+            - { type: string, format: uuid }
+            - type: 'null'
+        categoryId:
+          description: Wajib untuk INCOME/EXPENSE, null untuk jenis lain
+          oneOf:
+            - { type: string, format: uuid }
+            - type: 'null'
+        amount: { $ref: '#/components/schemas/RupiahAmount' }
+        occurredOn: { type: string, format: date }
+        note:
+          oneOf:
+            - { type: string, maxLength: 200 }
+            - type: 'null'
+        source: { $ref: '#/components/schemas/TransactionSource' }
+        createdAt: { type: string, format: date-time }
+    TransactionResult:
+      type: object
+      required: [transaction, warnings]
+      properties:
+        transaction: { $ref: '#/components/schemas/Transaction' }
+        warnings:
+          type: array
+          description: Peringatan yang tidak menggagalkan penyimpanan
+          items: { $ref: '#/components/schemas/TransactionWarning' }
+    TransactionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Transaction' }
+        nextCursor:
+          description: null jika sudah halaman terakhir
+          oneOf:
+            - { type: string }
+            - type: 'null'
+    CreateTransactionRequest:
+      type: object
+      required: [type, accountId, amount, occurredOn]
+      description: |
+        Aturan bentuk (dicek server, `VALIDATION_FAILED` jika salah):
+        - INCOME/EXPENSE: `categoryId` wajib (jenis kategori harus cocok), `transferAccountId` dilarang.
+        - TRANSFER: `transferAccountId` wajib dan ≠ `accountId`, `categoryId` dilarang.
+      properties:
+        type: { $ref: '#/components/schemas/CreatableTransactionType' }
+        accountId: { type: string, format: uuid }
+        transferAccountId: { type: string, format: uuid }
+        categoryId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/RupiahAmount' }
+        occurredOn: { type: string, format: date }
+        note: { type: string, maxLength: 200 }
+        source:
+          type: string
+          enum: [MANUAL, AI_TEXT]
+          default: MANUAL
+        aiSuggestion:
+          $ref: '#/components/schemas/AiSuggestionEcho'
+    AiSuggestionEcho:
+      type: object
+      description: Dikirim balik dari hasil `parseTransactionText` agar server bisa mencatat koreksi kategori (TRX-07).
+      required: [rawText, modelVersion]
+      properties:
+        rawText: { type: string, maxLength: 200 }
+        predictedCategoryId:
+          oneOf:
+            - { type: string, format: uuid }
+            - type: 'null'
+        modelVersion: { type: string, maxLength: 40 }
+    UpdateTransactionRequest:
+      type: object
+      minProperties: 1
+      properties:
+        accountId: { type: string, format: uuid }
+        transferAccountId: { type: string, format: uuid }
+        categoryId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/RupiahAmount' }
+        occurredOn: { type: string, format: date }
+        note:
+          oneOf:
+            - { type: string, maxLength: 200 }
+            - type: 'null'
+    ParseTransactionTextRequest:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 200, examples: ['kopi 25rb gopay'] }
+        today:
+          type: string
+          format: date
+          description: Tanggal di HP pengguna, untuk menafsirkan "kemarin" dll. Default tanggal server.
+    TransactionDraftSuggestion:
+      type: object
+      required: [type, occurredOn, rawText, modelVersion]
+      description: Belum tersimpan. Field null = tidak berhasil ditebak, pengguna mengisi sendiri.
+      properties:
+        type: { $ref: '#/components/schemas/CreatableTransactionType' }
+        amount:
+          oneOf:
+            - $ref: '#/components/schemas/RupiahAmount'
+            - type: 'null'
+        accountId:
+          description: Dicocokkan dengan akun milik pengguna
+          oneOf:
+            - { type: string, format: uuid }
+            - type: 'null'
+        categoryId:
+          oneOf:
+            - { type: string, format: uuid }
+            - type: 'null'
+        categoryConfidence:
+          oneOf:
+            - { type: number, minimum: 0, maximum: 1 }
+            - type: 'null'
+        note:
+          oneOf:
+            - { type: string, maxLength: 200 }
+            - type: 'null'
+        occurredOn: { type: string, format: date }
+        rawText: { type: string }
+        modelVersion: { type: string }
